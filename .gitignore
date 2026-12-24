@@ -1,0 +1,20 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# 実行時の出力
+events/
+*.log
+
+# モデルの重み（初回実行時に自動ダウンロードされる）
+*.pt
+*.onnx
+
+# 個人の設定・秘密情報
+config.yaml
+.env
+firmware/*/secrets.h
+samples/

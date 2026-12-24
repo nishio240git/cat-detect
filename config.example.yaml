@@ -1,0 +1,65 @@
+# cat-detect の設定例。config.yaml にコピーして使ってください（config.yaml は git に入りません）。
+# パスワードやトークンは ${環境変数名} と書けば環境変数から読みます。
+
+log_level: INFO
+
+# --- serve（電池版 ESP32 から画像を受け取る）のとき ---
+server:
+  host: 0.0.0.0
+  port: 8000
+  token: ${CAT_DETECT_TOKEN}   # ESP32 の secrets.h の API_TOKEN と同じ値
+
+# --- run（カメラを見続ける）のとき。serve では使わない ---
+
+source:
+  # esp32 / rtsp / video / images
+  type: esp32
+  fps: 3                 # 1秒あたり何枚判定するか
+
+  # --- type: esp32（firmware/esp32_cam_always_on を書き込んだ常時給電の ESP32） ---
+  url: http://192.168.1.50
+  use_pir: true          # PIR が反応している間だけ撮る
+  motion_hold_sec: 10    # PIR が切れてからも何秒撮り続けるか
+
+  # --- type: rtsp（Tapo C シリーズなど） ---
+  # rtsp_host: 192.168.1.60
+  # rtsp_path: stream2   # Tapo: stream1=高画質, stream2=低画質（検知には stream2 で十分）
+  # rtsp_user: ${TAPO_USER}
+  # rtsp_password: ${TAPO_PASSWORD}
+
+  # --- type: video / images（動作確認用） ---
+  # path: samples/cat.mp4
+
+detector:
+  type: yolo
+  model: yolo11n.pt      # 初回に自動でダウンロードされる
+  device: cpu            # NVIDIA GPU があれば "0"
+  imgsz: 640
+
+decision:
+  cat_conf: 0.5          # 猫と判定する信頼度の下限
+  block_labels: [person] # これが写ったら撒かない
+  block_conf: 0.35
+  min_cat_area: 0.002    # 画面の 0.2% より小さい猫は無視
+  # roi: [0.0, 0.4, 1.0, 1.0]  # 砂利の範囲（0〜1）。snapshot コマンドで画像を撮って決める
+  window_frames: 4       # 直近4枚のうち
+  required_hits: 3       # 3枚で猫が見えたら散水
+  window_sec: 5
+  block_hold_sec: 30     # 人を見たら30秒は撒かない
+  cooldown_sec: 60       # 撒いたら60秒は撒かない
+  max_sprays_per_hour: 6
+  # active_hours: [17, 8]  # 撒く時間帯（この例は17時〜翌8時）
+
+spray:
+  # まず dry_run で誤検知を確かめてから本番にする
+  #   serve（電池版）: reply … 画像への返事で ESP32 に撒かせる
+  #   run（常時給電版）: http … PC から ESP32 の /spray を呼ぶ
+  mode: dry_run
+  duration_ms: 1500
+  url: http://192.168.1.50     # http のときだけ使う
+  token: ${CAT_DETECT_TOKEN}   # http のときだけ使う
+
+events:
+  save_dir: events
+  save_images: true
+  save_wake_frames: true # serve のとき、ESP32 が起きるたびに最初の1枚を保存（向き・ROI の確認用）
