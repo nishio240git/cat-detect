@@ -25,6 +25,7 @@
 #include <HTTPClient.h>
 #include <sys/time.h>
 #include "esp_camera.h"
+#include "img_converters.h"
 #include "esp_sleep.h"
 #include "driver/gpio.h"
 #include "driver/rtc_io.h"
@@ -43,6 +44,7 @@ const uint32_t WIFI_FAST_TIMEOUT_MS = 3000;
 const uint32_t WIFI_FULL_TIMEOUT_MS = 10000;
 const uint32_t HTTP_TIMEOUT_MS = 4000;
 const uint32_t PIR_SETTLE_MAX_MS = 30000; // スリープ前に PIR が LOW に戻るのを待つ最長時間
+const int SOFT_JPEG_QUALITY = 80;       // JPEG 非対応センサーのときの画質（1〜100、大きいほど高画質）
 const int WARMUP_FRAMES = 2;            // 起動直後は露出が合わないので捨てる枚数
 
 // ---- スリープをまたいで覚えておく値 ----
@@ -146,6 +148,15 @@ bool initCamera() {
   c.fb_location = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
   c.grab_mode = CAMERA_GRAB_LATEST;
   esp_err_t err = esp_camera_init(&c);
+  if (err == ESP_ERR_NOT_SUPPORTED) {
+    // GC0308 など、センサー内で JPEG を作れない機種。RGB565 で撮り、送る前に ESP32 で JPEG にする
+    // （XCLK は Freenove 公式スケッチと同じ 10MHz）
+    Serial.println("sensor has no JPEG, use RGB565 + software JPEG");
+    esp_camera_deinit();
+    c.pixel_format = PIXFORMAT_RGB565;
+    c.xclk_freq_hz = 10000000;
+    err = esp_camera_init(&c);
+  }
   if (err != ESP_OK) {
     Serial.printf("camera init failed: 0x%x\n", err);
     return false;
@@ -174,7 +185,7 @@ long jsonLong(const String &body, const char *key) {
 }
 
 // 1枚送って返事を受け取る。失敗したら空文字
-String sendFrame(camera_fb_t *fb, int seq, const char *reason) {
+String sendFrame(uint8_t *jpg, size_t len, int seq, const char *reason) {
   HTTPClient http;
   String url = String(SERVER_URL) + "/api/frame?device=" + DEVICE_ID + "&wake=" + wakeCount + "&seq=" + seq + "&reason=" + reason;
   http.setTimeout(HTTP_TIMEOUT_MS);
@@ -183,7 +194,7 @@ String sendFrame(camera_fb_t *fb, int seq, const char *reason) {
   http.addHeader("Content-Type", "image/jpeg");
   http.addHeader("X-Motion", digitalRead(PIR_PIN) == HIGH ? "1" : "0");
   if (strlen(API_TOKEN) > 0) http.addHeader("X-Token", API_TOKEN);
-  int code = http.POST(fb->buf, fb->len);
+  int code = http.POST(jpg, len);
   String body = code == 200 ? http.getString() : "";
   if (code != 200) Serial.printf("POST failed: %d\n", code);
   http.end();
@@ -206,7 +217,17 @@ void runSession(const char *reason, int maxFrames) {
       if (++failures >= 2) break;
       continue;
     }
-    String body = sendFrame(fb, seq, reason);
+    uint8_t *jpg = fb->buf;
+    size_t len = fb->len;
+    bool converted = fb->format != PIXFORMAT_JPEG;
+    if (converted && !frame2jpg(fb, SOFT_JPEG_QUALITY, &jpg, &len)) {
+      esp_camera_fb_return(fb);
+      Serial.println("JPEG conversion failed");
+      if (++failures >= 2) break;
+      continue;
+    }
+    String body = sendFrame(jpg, len, seq, reason);
+    if (converted) free(jpg);  // frame2jpg が確保したぶん
     esp_camera_fb_return(fb);
     if (body.length() == 0) {
       if (++failures >= 2) break;  // PC が落ちている・つながらない
